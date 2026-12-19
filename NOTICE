@@ -1,0 +1,24 @@
+StackM
+Copyright (C) 2026 StackM contributors
+
+This project is licensed under the GNU Affero General Public License v3.0 or later
+(AGPL-3.0-or-later). See LICENSE.
+
+Protocol schemas and protocol behavior are reused or adapted from the following
+AGPL-3.0 projects, with attribution:
+
+1. AstroBox / AstroBox-NG by AstralSight Studios
+   - https://github.com/AstralSightStudios/AstroBox-Public
+   - https://github.com/AstralSightStudios/AstroBox-NG
+   - https://github.com/AstralSightStudios/AstroBox-NG-Module-Pb (vendored under vendor/pb/)
+   - https://github.com/AstralSightStudios/AstroBox-NG-Module-Core
+   Licensed under AGPL-3.0-or-later. Attribution is provided per its additional terms.
+
+2. Gadgetbridge by the Gadgetbridge contributors
+   - https://gadgetbridge.org
+   - https://codeberg.org/Freeyourgadget/Gadgetbridge
+   Licensed under AGPL-3.0-or-later. Xiaomi V2 authentication, framing and BLE channel
+   behavior were referenced from XiaomiAuthService, XiaomiSppPacketV2 and XiaomiUuids.
+
+The `vendor/pb` crate contains protobuf schemas from AstroBox-NG-Module-Pb and retains its
+AGPL-3.0 LICENSE file.

@@ -1,0 +1,18 @@
+[package]
+name = "stackm-jni"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "stackm_jni"
+crate-type = ["cdylib"]
+
+[dependencies]
+stackm-core = { path = "../stackm-core" }
+jni.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+async-trait.workspace = true
+log.workspace = true
+once_cell.workspace = true

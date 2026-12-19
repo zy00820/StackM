@@ -1,0 +1,19 @@
+[package]
+name = "stackm-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "stackm"
+path = "src/main.rs"
+
+[dependencies]
+stackm-core = { path = "../stackm-core" }
+stackm-ble = { path = "../stackm-ble" }
+anyhow.workspace = true
+clap.workspace = true
+tokio.workspace = true
+env_logger.workspace = true
+log.workspace = true
+hex.workspace = true

@@ -1,0 +1,14 @@
+[package]
+name = "stackm-ble"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+stackm-core = { path = "../stackm-core" }
+anyhow.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+log.workspace = true
+futures = "0.3"
+bluest = "0.7"
