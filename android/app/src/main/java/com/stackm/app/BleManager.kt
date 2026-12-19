@@ -22,6 +22,7 @@ import android.util.Log
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
@@ -66,10 +67,14 @@ class BleManager(
     private var lastWriteStatus: Int = BluetoothGatt.GATT_SUCCESS
 
     private val handler = Handler(Looper.getMainLooper())
-    @Volatile
-    private var gattReady = false
+    private val readyNotified = AtomicBoolean(false)
     @Volatile
     private var closing = false
+
+    private val readyFallback = Runnable {
+        Log.i(TAG, "markReady from fallback timer")
+        markReady()
+    }
 
     fun isBluetoothEnabled(): Boolean = adapter?.isEnabled == true
 
@@ -148,7 +153,7 @@ class BleManager(
             return
         }
         closing = false
-        gattReady = false
+        readyNotified.set(false)
         rxChar = null
         txChar = null
         listener.onStatus("正在连接 $address ...")
@@ -167,7 +172,8 @@ class BleManager(
     fun disconnect() {
         stopScan()
         closing = true
-        gattReady = false
+        readyNotified.set(false)
+        handler.removeCallbacks(readyFallback)
         val g = gatt
         gatt = null
         rxChar = null
@@ -202,7 +208,8 @@ class BleManager(
                         g.close()
                     } catch (_: Exception) {
                     }
-                    gattReady = false
+                    readyNotified.set(false)
+                    handler.removeCallbacks(readyFallback)
                     listener.onDisconnected("连接已断开（status=$status）")
                 }
             } catch (t: Throwable) {
@@ -266,6 +273,8 @@ class BleManager(
 
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
             listener.onStatus("MTU = $mtu")
+            handler.removeCallbacks(readyFallback)
+            Log.i(TAG, "markReady from onMtuChanged")
             markReady()
         }
 
@@ -314,17 +323,20 @@ class BleManager(
             false
         }
         if (!requested) {
+            Log.i(TAG, "requestMtu 返回 false，直接 markReady")
             markReady()
             return
         }
-        handler.postDelayed({
-            if (!gattReady) markReady()
-        }, 600)
+        handler.removeCallbacks(readyFallback)
+        handler.postDelayed(readyFallback, 800)
     }
 
     private fun markReady() {
-        if (gattReady || closing) return
-        gattReady = true
+        if (closing) return
+        if (!readyNotified.compareAndSet(false, true)) {
+            Log.i(TAG, "markReady 已触发过，忽略重复调用")
+            return
+        }
         listener.onGattReady()
     }
 

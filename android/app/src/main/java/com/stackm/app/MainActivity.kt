@@ -22,6 +22,7 @@ import android.widget.TextView
 import java.io.File
 import java.util.LinkedHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : Activity(), BleManager.Listener, BleWriteCallback {
 
@@ -48,6 +49,7 @@ class MainActivity : Activity(), BleManager.Listener, BleWriteCallback {
     @Volatile
     private var connected = false
     private val devices = LinkedHashMap<String, String>()
+    private val sessionStarting = AtomicBoolean(false)
     private val worker = Executors.newSingleThreadExecutor { r ->
         Thread(r, "stackm-worker").apply { isDaemon = true }
     }
@@ -371,13 +373,23 @@ class MainActivity : Activity(), BleManager.Listener, BleWriteCallback {
 
     private fun startSession() {
         if (connected) return
+        if (!sessionStarting.compareAndSet(false, true)) {
+            android.util.Log.w("StackM", "duplicate startSession ignored")
+            appendLog("忽略重复的认证启动请求")
+            return
+        }
         val key = authkeyEdit.text.toString().trim()
         val authkey = if (key.startsWith("0x") || key.startsWith("0X")) key.substring(2) else key
         if (!isValidAuthKey(authkey)) {
             appendLog("AuthKey 格式不正确")
+            sessionStarting.set(false)
             return
         }
-        val b = ble ?: return
+        val b = ble
+        if (b == null) {
+            sessionStarting.set(false)
+            return
+        }
         statusView.text = "GATT 就绪，开始 AuthKey 认证..."
         worker.execute {
             val handle = try {
@@ -386,6 +398,7 @@ class MainActivity : Activity(), BleManager.Listener, BleWriteCallback {
                 -1L
             }
             if (handle <= 0L) {
+                sessionStarting.set(false)
                 runOnUiThread {
                     appendLog("创建 native 桥失败（libstackm_jni.so 是否加载成功？）")
                     statusView.text = "native 初始化失败"
@@ -402,13 +415,24 @@ class MainActivity : Activity(), BleManager.Listener, BleWriteCallback {
             }
             runOnUiThread {
                 appendLog(result)
+                sessionStarting.set(false)
                 if (result.startsWith("OK:")) {
                     connected = true
                     statusView.text = "已认证，会话已加密"
                     setActionsEnabled(true)
                 } else {
                     statusView.text = "认证失败"
-                    cleanupNative()
+                    if (nativeHandle == handle) {
+                        cleanupNative()
+                    } else {
+                        worker.execute {
+                            try {
+                                NativeBridge.nativeShutdown(handle)
+                                NativeBridge.nativeRelease(handle)
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    }
                     b.disconnect()
                 }
             }
@@ -431,6 +455,7 @@ class MainActivity : Activity(), BleManager.Listener, BleWriteCallback {
 
     private fun resetConnection() {
         connected = false
+        sessionStarting.set(false)
         setActionsEnabled(false)
         statusView.text = "未连接"
     }
