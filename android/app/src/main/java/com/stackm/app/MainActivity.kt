@@ -2,6 +2,8 @@ package com.stackm.app
 
 import android.Manifest
 import android.app.Activity
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
 import android.bluetooth.BluetoothAdapter
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -40,6 +42,7 @@ class MainActivity : Activity(), BleManager.Listener, BleWriteCallback {
     private lateinit var disconnectButton: Button
 
     private var ble: BleManager? = null
+    private lateinit var logFile: File
     @Volatile
     private var nativeHandle: Long = 0
     @Volatile
@@ -51,10 +54,91 @@ class MainActivity : Activity(), BleManager.Listener, BleWriteCallback {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        installCrashHandler()
+        setupLogging()
         buildUi()
+        restorePreviousSession()
         ble = BleManager(this, this)
         setActionsEnabled(false)
         ensurePermissions()
+    }
+
+    private fun installCrashHandler() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            try {
+                val dir = getExternalFilesDir(null) ?: filesDir
+                File(dir, "stackm-crash.txt").writeText(
+                    "time=${System.currentTimeMillis()}\nthread=${thread.name}\n" +
+                        android.util.Log.getStackTraceString(throwable)
+                )
+            } catch (_: Throwable) {
+            }
+            previous?.uncaughtException(thread, throwable)
+        }
+    }
+
+    private fun setupLogging() {
+        val dir = getExternalFilesDir(null) ?: filesDir
+        val current = File(dir, "stackm.log")
+        if (current.exists()) {
+            current.renameTo(File(dir, "stackm-last.log"))
+        }
+        logFile = current
+    }
+
+    private fun restorePreviousSession() {
+        val dir = getExternalFilesDir(null) ?: filesDir
+        val crash = File(dir, "stackm-crash.txt")
+        if (crash.exists()) {
+            val text = try {
+                crash.readText()
+            } catch (_: Throwable) {
+                ""
+            }
+            if (text.isNotBlank()) {
+                logView.append("— 上次崩溃记录（${crash.absolutePath}）—\n${text.takeLast(3000)}\n")
+            }
+        }
+        val last = File(dir, "stackm-last.log")
+        if (last.exists()) {
+            val lines = try {
+                last.readLines()
+            } catch (_: Throwable) {
+                emptyList()
+            }
+            if (lines.isNotEmpty()) {
+                logView.append(
+                    "— 上次运行日志（末尾 ${minOf(30, lines.size)} 行）—\n" +
+                        lines.takeLast(30).joinToString("\n") + "\n— 本次运行 —\n"
+                )
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val am = getSystemService(ActivityManager::class.java)
+                val reasons = am.getHistoricalProcessExitReasons(packageName, 0, 1)
+                if (reasons.isNotEmpty()) {
+                    val reason = reasons[0]
+                    val desc = reason.description
+                    logView.append(
+                        "上次进程退出原因: ${exitReasonText(reason.reason)}" +
+                            (if (desc.isNullOrEmpty()) "" else " ($desc)") + "\n"
+                    )
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun exitReasonText(reason: Int): String = when (reason) {
+        ApplicationExitInfo.REASON_SIGNALED -> "被信号杀死（含 native crash）"
+        ApplicationExitInfo.REASON_LOW_MEMORY -> "内存不足"
+        ApplicationExitInfo.REASON_CRASH -> "Java 崩溃"
+        ApplicationExitInfo.REASON_CRASH_NATIVE -> "Native 崩溃"
+        ApplicationExitInfo.REASON_ANR -> "ANR"
+        ApplicationExitInfo.REASON_EXIT_SELF -> "正常退出"
+        else -> "reason=$reason"
     }
 
     override fun onDestroy() {
@@ -252,7 +336,12 @@ class MainActivity : Activity(), BleManager.Listener, BleWriteCallback {
 
     private fun appendLog(text: String) {
         val time = DateFormat.format("HH:mm:ss", System.currentTimeMillis())
-        logView.append("[$time] $text\n")
+        val line = "[$time] $text"
+        logView.append(line + "\n")
+        try {
+            if (::logFile.isInitialized) logFile.appendText(line + "\n")
+        } catch (_: Throwable) {
+        }
     }
 
     private fun setActionsEnabled(enabled: Boolean) {
@@ -433,9 +522,9 @@ class MainActivity : Activity(), BleManager.Listener, BleWriteCallback {
         resetConnection()
     }
 
-    override fun writeBlocking(data: ByteArray) {
-        val b = ble ?: throw IllegalStateException("BLE 未初始化")
-        b.writeBlocking(data)
+    override fun writeBlocking(data: ByteArray): Boolean {
+        val b = ble ?: return false
+        return b.writeBlocking(data)
     }
 
     override fun onDeviceFound(name: String, address: String, rssi: Int) {

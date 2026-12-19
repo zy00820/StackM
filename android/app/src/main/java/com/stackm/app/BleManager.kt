@@ -18,6 +18,7 @@ import android.content.Context
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -38,6 +39,7 @@ class BleManager(
     }
 
     companion object {
+        private const val TAG = "StackM"
         val SERVICE_UUID: UUID = UUID.fromString("0000fe95-0000-1000-8000-00805f9b34fb")
         val CHAR_RX_UUID: UUID = UUID.fromString("0000005e-0000-1000-8000-00805f9b34fb")
         val CHAR_TX_UUID: UUID = UUID.fromString("0000005f-0000-1000-8000-00805f9b34fb")
@@ -186,27 +188,33 @@ class BleManager(
     private val gattCallback = object : BluetoothGattCallback() {
         @SuppressLint("MissingPermission")
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
-            if (newState == BluetoothProfile.STATE_CONNECTED) {
-                listener.onStatus("GATT 已连接，正在发现服务...")
-                g.discoverServices()
-            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                if (g === gatt) {
-                    gatt = null
-                    rxChar = null
-                    txChar = null
+            try {
+                if (newState == BluetoothProfile.STATE_CONNECTED) {
+                    listener.onStatus("GATT 已连接，正在发现服务...")
+                    g.discoverServices()
+                } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                    if (g === gatt) {
+                        gatt = null
+                        rxChar = null
+                        txChar = null
+                    }
+                    try {
+                        g.close()
+                    } catch (_: Exception) {
+                    }
+                    gattReady = false
+                    listener.onDisconnected("连接已断开（status=$status）")
                 }
-                try {
-                    g.close()
-                } catch (_: Exception) {
-                }
-                gattReady = false
-                listener.onDisconnected("连接已断开（status=$status）")
+            } catch (t: Throwable) {
+                Log.e(TAG, "onConnectionStateChange 异常", t)
+                listener.onError("GATT 连接回调异常: ${t.message}")
             }
         }
 
         @Suppress("DEPRECATION")
         @SuppressLint("MissingPermission")
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
+            try {
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 listener.onError("GATT 服务发现失败: status=$status")
                 return
@@ -238,6 +246,10 @@ class BleManager(
             if (!ok) {
                 listener.onStatus("通知描述符写入返回 false，继续尝试...")
                 requestMtuAndReady(g)
+            }
+            } catch (t: Throwable) {
+                Log.e(TAG, "onServicesDiscovered 异常", t)
+                listener.onError("GATT 服务发现回调异常: ${t.message}")
             }
         }
 
@@ -317,34 +329,62 @@ class BleManager(
     }
 
     @Suppress("DEPRECATION")
-    override fun writeBlocking(data: ByteArray) {
-        val g = gatt ?: throw IllegalStateException("GATT 未连接")
-        val c = txChar ?: throw IllegalStateException("写入特征 005F 未就绪")
+    override fun writeBlocking(data: ByteArray): Boolean {
+        val g = gatt ?: return false
+        val c = txChar ?: return false
         writeLock.withLock {
-            val latch = CountDownLatch(1)
-            writeLatch = latch
-            lastWriteStatus = BluetoothGatt.GATT_SUCCESS
             try {
-                val writeType =
-                    if ((c.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0) {
-                        BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-                    } else {
-                        BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-                    }
-                val ok: Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    g.writeCharacteristic(c, data, writeType) == BluetoothStatusCodes.SUCCESS
+                val hasWrite = (c.properties and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0
+                val hasWriteNoResponse =
+                    (c.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
+                if (!hasWrite && !hasWriteNoResponse) {
+                    Log.e(TAG, "005F 特征不可写")
+                    return false
+                }
+                // 优先用带响应的写，能拿到 onCharacteristicWrite；只有设备仅支持无响应写时才用 NO_RESPONSE。
+                val writeType = if (hasWrite) {
+                    BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
                 } else {
-                    c.writeType = writeType
-                    c.value = data
-                    g.writeCharacteristic(c)
+                    BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
                 }
-                if (!ok) throw IllegalStateException("writeCharacteristic 返回 false")
-                if (!latch.await(5, TimeUnit.SECONDS)) {
-                    throw IllegalStateException("等待 onCharacteristicWrite 超时")
+                val deadline = System.currentTimeMillis() + 4000
+                while (System.currentTimeMillis() < deadline) {
+                    if (gatt !== g) return false
+                    val latch = CountDownLatch(1)
+                    writeLatch = latch
+                    lastWriteStatus = BluetoothGatt.GATT_SUCCESS
+                    val accepted: Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        g.writeCharacteristic(c, data, writeType) == BluetoothStatusCodes.SUCCESS
+                    } else {
+                        c.writeType = writeType
+                        c.value = data
+                        g.writeCharacteristic(c)
+                    }
+                    if (accepted) {
+                        if (writeType == BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE) {
+                            // 无响应写不保证回调 onCharacteristicWrite，给 BLE 栈一点时间即可。
+                            Thread.sleep(8)
+                            return true
+                        }
+                        if (!latch.await(2, TimeUnit.SECONDS)) {
+                            Log.e(TAG, "等待 onCharacteristicWrite 超时")
+                            return false
+                        }
+                        if (lastWriteStatus != BluetoothGatt.GATT_SUCCESS) {
+                            Log.e(TAG, "GATT 写入失败 status=$lastWriteStatus")
+                            return false
+                        }
+                        return true
+                    }
+                    // 可能 GATT 正忙（MTU/描述符操作尚未结束），短暂等待后重试
+                    writeLatch = null
+                    Thread.sleep(25)
                 }
-                if (lastWriteStatus != BluetoothGatt.GATT_SUCCESS) {
-                    throw IllegalStateException("GATT 写入失败 status=$lastWriteStatus")
-                }
+                Log.e(TAG, "GATT 写入重试超时（设备忙）")
+                return false
+            } catch (t: Throwable) {
+                Log.e(TAG, "writeBlocking 异常: ${t.message}", t)
+                return false
             } finally {
                 writeLatch = null
             }

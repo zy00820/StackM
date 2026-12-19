@@ -4,7 +4,8 @@ package com.stackm.app
  * Rust 协议核心（libstackm_jni.so）的写回调：阻塞到 GATT 写入完成。
  */
 interface BleWriteCallback {
-    fun writeBlocking(data: ByteArray)
+    /** 返回 true 表示写入成功；失败返回 false，避免异常跨 JNI 传播。 */
+    fun writeBlocking(data: ByteArray): Boolean
 }
 
 object NativeBridge {

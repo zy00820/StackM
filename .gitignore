@@ -1,6 +1,7 @@
 /target
 /vendor/pb/src/xiaomi
 /dist
+/.tooling
 /android/.gradle
 /android/build
 /android/app/build

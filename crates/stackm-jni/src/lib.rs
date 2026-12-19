@@ -67,17 +67,22 @@ impl Transport for JniTransport {
             let array = env
                 .byte_array_from_slice(&bytes)
                 .map_err(|e| anyhow!("创建 Java byte[] 失败: {e}"))?;
-            env.call_method(
+            let ret = env.call_method(
                 callback.as_obj(),
                 "writeBlocking",
-                "([B)V",
+                "([B)Z",
                 &[JValue::Object(array.as_ref())],
-            )
-            .map_err(|e| anyhow!("调用 writeBlocking 失败: {e}"))?;
+            );
+            // 无论 call_method 成功与否，先处理可能挂起的 Java 异常，避免 ART CheckJNI 在 detach 时 abort。
             if env.exception_check().unwrap_or(false) {
                 let _ = env.exception_describe();
                 let _ = env.exception_clear();
-                bail!("Kotlin writeBlocking 抛出异常");
+                bail!("Kotlin writeBlocking 抛出 Java 异常");
+            }
+            let value = ret.map_err(|e| anyhow!("调用 writeBlocking 失败: {e}"))?;
+            let ok = matches!(value, jni::objects::JValueOwned::Bool(1));
+            if !ok {
+                bail!("Android GATT 写入失败（writeBlocking 返回 false）");
             }
             Ok(())
         })
@@ -201,7 +206,7 @@ pub extern "system" fn Java_com_stackm_app_NativeBridge_nativeStartSession(
     device_type: JString,
     device_name: JString,
 ) -> jstring {
-    let result = (|| -> Result<String> {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<String> {
         let handle = handle as i64;
         let authkey = get_jstring(&mut env, &authkey)?;
         let device_type = get_jstring(&mut env, &device_type)?;
@@ -258,7 +263,7 @@ pub extern "system" fn Java_com_stackm_app_NativeBridge_nativeStartSession(
             }
         }
         Ok(format!("认证成功，会话已加密；对端配置：{peer_text}"))
-    })();
+    })).unwrap_or_else(|_| Err(anyhow!("Rust 协议核心发生 panic（详见 logcat）")));
     result_to_jstring(&mut env, result)
 }
 
@@ -268,7 +273,7 @@ pub extern "system" fn Java_com_stackm_app_NativeBridge_nativeGetInfo(
     _class: JClass,
     handle: jlong,
 ) -> jstring {
-    let result = (|| -> Result<String> {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<String> {
         let session = clone_session(handle as i64)?;
         runtime().block_on(async {
             let mut lines = Vec::new();
@@ -300,7 +305,7 @@ pub extern "system" fn Java_com_stackm_app_NativeBridge_nativeGetInfo(
             }
             Ok(lines.join("\n"))
         })
-    })();
+    })).unwrap_or_else(|_| Err(anyhow!("Rust 协议核心发生 panic（详见 logcat）")));
     result_to_jstring(&mut env, result)
 }
 
@@ -311,7 +316,7 @@ pub extern "system" fn Java_com_stackm_app_NativeBridge_nativeInstallRpk(
     handle: jlong,
     path: JString,
 ) -> jstring {
-    let result = (|| -> Result<String> {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<String> {
         let path = get_jstring(&mut env, &path)?;
         let session = clone_session(handle as i64)?;
         let outcome = runtime()
@@ -328,7 +333,7 @@ pub extern "system" fn Java_com_stackm_app_NativeBridge_nativeInstallRpk(
             outcome.total_bytes,
             outcome.parts
         ))
-    })();
+    })).unwrap_or_else(|_| Err(anyhow!("Rust 协议核心发生 panic（详见 logcat）")));
     result_to_jstring(&mut env, result)
 }
 
@@ -340,7 +345,7 @@ pub extern "system" fn Java_com_stackm_app_NativeBridge_nativeExportLogs(
     output_path: JString,
     timeout_secs: jlong,
 ) -> jstring {
-    let result = (|| -> Result<String> {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<String> {
         let output_path = get_jstring(&mut env, &output_path)?;
         let session = clone_session(handle as i64)?;
         let timeout = Duration::from_secs(timeout_secs.max(1) as u64);
@@ -360,7 +365,7 @@ pub extern "system" fn Java_com_stackm_app_NativeBridge_nativeExportLogs(
             log.data.len(),
             log.file_name
         ))
-    })();
+    })).unwrap_or_else(|_| Err(anyhow!("Rust 协议核心发生 panic（详见 logcat）")));
     result_to_jstring(&mut env, result)
 }
 

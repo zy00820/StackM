@@ -4,8 +4,8 @@
 set -euo pipefail
 
 REPO_NAME="${1:-StackM}"
-TAG="${2:-v0.1.0}"
-APK="dist/StackM-0.1.0-arm64-debug.apk"
+TAG="${2:-v0.1.1}"
+APK="dist/StackM-0.1.1-arm64-debug.apk"
 
 if ! command -v gh >/dev/null 2>&1; then
   echo "未找到 gh，请先安装 GitHub CLI 并执行 gh auth login" >&2
